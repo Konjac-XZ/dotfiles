@@ -16,7 +16,7 @@ function claude() {
 }
 
 function codex() {
-  local arg fast=0 profile=0 after_options=0 apps_explicit=0 i
+  local arg fast=0 profile=0 after_options=0
   local -a args
 
   for arg in "$@"; do
@@ -33,23 +33,10 @@ function codex() {
     esac
   done
 
-  if (( profile )); then
-    (( fast )) && args=(-c service_tier=fast "${args[@]}")
-  else
-    python3 "$HOME/.zsh/scripts/codex-service-tier.py" "$HOME/.codex/config.toml" "$fast" || return
+  if (( ! profile )); then
+    python3 "$HOME/.zsh/scripts/codex-service-tier.py" "${CODEX_HOME:-$HOME/.codex}/config.toml" "$fast" || return
   fi
-
-  for (( i = 1; i <= ${#args}; i++ )); do
-    case "${args[i]}" in
-      --) break ;;
-      --enable|--disable)
-        [[ "${args[i+1]}" == apps ]] && apps_explicit=1 ;;
-      -c|--config)
-        [[ "${args[i+1]}" == features.apps=* ]] && apps_explicit=1 ;;
-      --enable=apps|--disable=apps|--config=features.apps=*) apps_explicit=1 ;;
-    esac
-  done
-  (( apps_explicit )) || args=(--disable apps "${args[@]}")
+  (( fast )) && args=(-c service_tier=fast "${args[@]}")
 
   if (( ${args[(I)--yolo]} || ${args[(I)--dangerously-bypass-approvals-and-sandbox]} )); then
     command codex "${args[@]}"

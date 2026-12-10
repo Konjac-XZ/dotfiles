@@ -124,6 +124,14 @@ daemon_versions_current() {
     ' <<< "$1" >/dev/null
 }
 
+log_daemon_output() {
+    local line
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && log "[DAEMON] $line"
+    done <<< "$1"
+    return 0
+}
+
 update_managed_daemon() {
     if ! daemon_package_selected; then
         log "[OK] No managed Codex daemon package selected; skipping daemon update"
@@ -131,9 +139,29 @@ update_managed_daemon() {
     fi
 
     local daemon_info socket_path probe_output
-    if ! daemon_info="$(codex app-server daemon version 2>&1)"; then
-        log "[SKIP] Could not read managed daemon status; retrying on the next run"
-        return
+    if daemon_info="$(codex app-server daemon version 2>&1)"; then
+        :
+    else
+        local status=$? start_output
+        log "[DAEMON] Status query failed (exit $status)"
+        log_daemon_output "$daemon_info"
+        log "[DAEMON] Ensuring the managed daemon is started before checking for updates"
+        if start_output="$(codex app-server daemon start 2>&1)"; then
+            log_daemon_output "$start_output"
+        else
+            status=$?
+            log_daemon_output "$start_output"
+            log "[ERROR] Could not start the managed daemon (exit $status)"
+            return "$status"
+        fi
+        if daemon_info="$(codex app-server daemon version 2>&1)"; then
+            :
+        else
+            status=$?
+            log_daemon_output "$daemon_info"
+            log "[ERROR] Could not read managed daemon status after start (exit $status)"
+            return "$status"
+        fi
     fi
     if daemon_versions_current "$daemon_info"; then
         log "[OK] Managed daemon already matches the CLI version; no daemon update needed"
@@ -174,7 +202,8 @@ plan_managed_daemon_update() {
 
     local daemon_info
     if ! daemon_info="$(codex app-server daemon version 2>&1)"; then
-        log "[DRY-RUN] Could not determine managed daemon version"
+        log_daemon_output "$daemon_info"
+        log "[DRY-RUN] Would ensure the managed daemon is started, then check versions and update when idle"
     elif daemon_versions_current "$daemon_info"; then
         log "[DRY-RUN] Managed daemon already matches the CLI version; no update needed"
     else
