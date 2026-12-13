@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Manually install the latest Codex alpha and sync an existing managed daemon.
+set -euo pipefail
+
+dry=false
+for arg in "$@"; do
+    case "$arg" in
+        -n|--dry-run) dry=true ;;
+        -h|--help)
+            echo "Usage: upgrade-codex [--dry-run]"
+            echo "Update CLI and managed daemon to alpha. Running work may be interrupted."
+            exit 0 ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+bin=${XDG_BIN_HOME:-$HOME/.local/bin}
+cli=$bin/codex
+packages=${CODEX_HOME:-$HOME/.codex}/packages
+current=$packages/standalone/current
+daemon=$packages/app-server-daemon/current
+api=${CODEX_GITHUB_API:-https://api.github.com/repos/openai/codex/releases}
+logfile=${CODEX_LOG_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/codex/update.log}
+missing=()
+for tool in uname curl jq flock sha256sum mktemp mkdir dirname readlink rm sh tar gzip awk; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if (( ${#missing[@]} )); then
+    echo "Missing required commands: ${missing[*]}" >&2
+    exit 1
+fi
+case "$(uname -sm)" in
+    'Linux x86_64') target=x86_64-unknown-linux-musl ;;
+    'Linux aarch64'|'Linux arm64') target=aarch64-unknown-linux-musl ;;
+    *) echo "Unsupported platform: $(uname -sm)" >&2; exit 1 ;;
+esac
+
+log() {
+    echo "$*"
+    if ! $dry; then
+        printf '%(%F %T)T %s\n' -1 "$*" >> "$logfile"
+    fi
+}
+fail() { log "[ERROR] $*" >&2; exit 1; }
+
+if ! $dry; then
+    mkdir -p "$(dirname "$logfile")" "$bin"
+    exec 9>"$bin/.upgrade-codex.lock"
+    flock -n 9 || fail "Another update is running"
+fi
+
+# Check the caller's PATH before the installer sees our preferred bin directory.
+visible=$(type -P codex || true)
+if [[ -n "$visible" && ! "$visible" -ef "$cli" ]]; then
+    fail "Another Codex is first on PATH: $visible. Resolve it before installing $cli."
+fi
+if [[ -e "$cli" || -L "$cli" ]]; then
+    [[ -f "$cli" && -x "$cli" ]] || fail "Invalid Codex entry: $cli"
+    if [[ ! "$cli" -ef "$current/bin/codex" ]]; then
+        # Only migrate the old updater's versioned binary in the same directory.
+        legacy=$(readlink -f "$cli")
+        [[ ${legacy%/*} == "$(readlink -f "$bin")" &&
+           ${legacy##*/} =~ ^codex-$target-[0-9]+\.[0-9]+\.[0-9]+(-alpha(\.[0-9]+)*)?$ ]] ||
+            fail "Unrecognized install at $cli ($legacy). Refusing to replace it."
+    fi
+fi
+export PATH="$bin:$PATH"
+
+# GitHub lists releases in pages. Compare numeric alpha components within
+# the newest page containing matching packages, including tags like alpha.3.10.
+for ((page=1; ; page++)); do
+    releases=$(curl -fsSL --retry 2 --max-time 30 "$api?per_page=20&page=$page") ||
+        fail "Cannot fetch release metadata"
+    release=$(jq -c --arg asset "codex-package-$target.tar.gz" '
+        [.[] | select(.draft == false and
+            (.tag_name | test("^rust-v[0-9]+[.][0-9]+[.][0-9]+-alpha([.][0-9]+)*$")))
+         | select(any(.assets[]; .name == $asset))
+         | {version: .tag_name[6:], installer: (.assets[] | select(.name == "install.sh"))}]
+        | max_by([.version | scan("[0-9]+") | tonumber]) // empty
+    ' <<< "$releases") || fail "Invalid release metadata"
+    [[ -n "$release" ]] && break
+    [[ $(jq length <<< "$releases") == 20 ]] || fail "No installable alpha for $target"
+done
+version=$(jq -er '.version' <<< "$release")
+
+# Never replace a newer alpha or a stable build of the same base version.
+check_version() {
+    local installed=$1
+    [[ -n "$installed" ]] || return 0
+    [[ "$installed" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha(\.[0-9]+)*)?$ ]] ||
+        fail "Unrecognized version: $installed"
+    jq -en --arg old "$installed" --arg new "$version" '
+        def key: [scan("[0-9]+") | tonumber] as $n |
+            [$n[:3], (contains("-alpha") | not), $n[3:]];
+        ($old | key) <= ($new | key)
+    ' >/dev/null ||
+        fail "Refusing downgrade from $installed to $version"
+}
+
+cli_version() {
+    local output
+    output=$("$cli" --version) || return 1
+    echo "${output##* }"
+}
+package_matches() {
+    [[ "$cli" -ef "$current/bin/codex" ]] &&
+        jq -e --arg v "$version" '.version == $v' "$current/codex-package.json" >/dev/null
+}
+
+installed=""
+if [[ -x "$cli" ]]; then
+    installed=$(cli_version) || fail "Cannot read $cli version"
+    check_version "$installed"
+fi
+if [[ "$installed" != "$version" ]] || ! package_matches; then
+    url=$(jq -er '.installer.browser_download_url | select(length > 0)' <<< "$release") ||
+        fail "Missing installer URL"
+    digest=$(jq -er '.installer.digest // empty' <<< "$release") || fail "Missing installer digest"
+    [[ $digest =~ ^sha256:[0-9a-fA-F]{64}$ ]] || fail "Invalid installer digest"
+    if $dry; then
+        log "[DRY-RUN] Would install standalone $version (current: ${installed:-none})"
+        [[ ! -L "$daemon" ]] || log "[DRY-RUN] Would check and sync managed daemon"
+        exit 0
+    fi
+    log "[INSTALL] Standalone $version (current: ${installed:-none})"
+    installer=$(mktemp)
+    trap 'rm -f -- "$installer"' EXIT
+    curl -fsSL --retry 2 --max-time 60 -o "$installer" "$url" || fail "Installer download failed"
+    printf '%s  %s\n' "${digest#sha256:}" "$installer" | sha256sum --check --status ||
+        fail "Installer checksum mismatch"
+    CODEX_INSTALL_DIR="$bin" CODEX_NON_INTERACTIVE=1 CODEX_RELEASE="$version" \
+        sh "$installer" 9>&- </dev/null || fail "Official installer failed"
+    if ! package_matches || [[ $(cli_version) != "$version" ]]; then
+        fail "CLI verification failed"
+    fi
+fi
+log "[OK] Standalone CLI $version"
+
+[[ -L "$daemon" ]] || exit 0
+daemon_matches() {
+    jq -e --arg v "$version" '
+        .managedCodexVersion == $v and
+        (.status == "stopped" or (.status == "running" and .appServerVersion == $v))
+    ' <<< "$info" >/dev/null
+}
+info=$("$cli" app-server daemon version) || fail "Cannot query managed daemon"
+if ! daemon_matches; then
+    managed=$(jq -er '.managedCodexVersion' <<< "$info") || fail "Missing managed daemon version"
+    check_version "$managed"
+    if $dry; then
+        log "[DRY-RUN] Would sync managed daemon to $version"
+        exit 0
+    fi
+    log "[UPDATE] Syncing daemon to $version. Running work may be interrupted."
+    "$cli" app-server daemon update --from-cli --yes 9>&- </dev/null || fail "Daemon update failed"
+    info=$("$cli" app-server daemon version) || fail "Cannot verify managed daemon"
+    daemon_matches || fail "Daemon verification failed"
+fi
+log "[OK] Managed daemon $version"
