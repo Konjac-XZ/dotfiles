@@ -6,8 +6,12 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 
 SETTING = re.compile(
@@ -46,7 +50,7 @@ def updated_config(contents: str, tier: str) -> str:
 
 
 def main() -> None:
-    path = Path(sys.argv[1])
+    path = Path(sys.argv[1]).resolve()
     tier = "fast" if sys.argv[2] == "1" else "default"
     contents = path.read_bytes().decode("utf-8") if path.exists() else ""
     result = updated_config(contents, tier)

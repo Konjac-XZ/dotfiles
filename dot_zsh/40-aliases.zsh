@@ -1,21 +1,22 @@
 # Aliases
 
 alias rp='realpath'
-if (( $+commands[opencode] )); then
-  alias cmt='opencode run "commit with your skill"'
-else
-  alias cmt="claude --dangerously-skip-permissions \"/commit\""
-fi
+alias cmt='claude /commit'
 alias fd="fd -HI -c always"
 alias ll="eza -l --group-directories-first --icons --git --color=always"
 alias la="eza -la --group-directories-first --icons --git --color=always"
 
 function claude() {
   local flag="--dangerously-skip-permissions"
-  (( $@[(I)$flag] || $@[(I)update] )) && command claude "$@" || command claude "$@" "$flag"
+  (( $@[(I)$flag] || $@[(I)update] )) || set -- "$@" "$flag"
+  command claude "$@"
 }
 
 function codex() {
+  # Read-only queries should never rewrite the user's config.
+  case "$1" in
+    -V|--version|-h|--help|help) command codex "$@"; return ;;
+  esac
   local arg fast=0 profile=0 after_options=0
   local -a args
 
@@ -46,6 +47,6 @@ function codex() {
 }
 
 function gemini() {
-  (( $@[(I)--yolo] || $@[(I)-y] )) \
-    && command gemini "$@" || command gemini "$@" --yolo
+  (( $@[(I)--yolo] || $@[(I)-y] )) || set -- "$@" --yolo
+  command gemini "$@"
 }

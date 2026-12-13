@@ -26,7 +26,8 @@ ensure_oh_my_zsh() {
   fi
 
   log "INSTALL: oh-my-zsh missing, running official installer"
-  sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" sh --unattended --keep-zshrc
+  installer=$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh) || return 1
+  sh -c "$installer" sh --unattended --keep-zshrc || return 1
 
   if [ -f "$HOME/.oh-my-zsh/oh-my-zsh.sh" ]; then
     log "OK: installed oh-my-zsh: $HOME/.oh-my-zsh"
@@ -57,7 +58,7 @@ ensure_repo() {
 
     actual_url="$(normalize_repo_url "$actual_url")"
     if [ "$actual_url" != "$expected_url" ]; then
-      log "ERROR: repository origin mismatch: $target (expected $repo, found $(git -C "$target" remote get-url origin))"
+      log "ERROR: repository origin mismatch: $target (expected $repo)"
       return 1
     fi
 
@@ -83,12 +84,13 @@ ensure_repo() {
   return 1
 }
 
-ensure_oh_my_zsh || failures=1
-
 if ! command -v git >/dev/null 2>&1; then
   log "ERROR: git is required to check zsh and tmux plugin repositories, but it was not found on PATH."
   exit 1
 fi
+
+# Do not create plugin directories in a failed or incomplete installation.
+ensure_oh_my_zsh || exit 1
 
 pids=""
 

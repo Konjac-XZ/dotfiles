@@ -1,0 +1,51 @@
+{{- if eq .chezmoi.os "linux" -}}
+#!/usr/bin/env bash
+# Only retire known unchanged files on machines that used the previous timers.
+set -eu
+units="$HOME/.config/systemd/user"
+share="$HOME/.local/share"
+unchanged() {
+    [[ -f "$1" && ! -L "$1" ]] && [[ $(sha256sum < "$1") == "$2  -" ]]
+}
+retire() {
+    local name=$1 service_hash=$2 timer_hash=$3
+    shift 3
+    local service="$units/$name-update.service" timer="$units/$name-update.timer"
+    local old="$share/ai-updaters/bin/upgrade-$name" backup="" hash
+    if [[ -e "$service" || -e "$timer" ]]; then
+        if ! unchanged "$service" "$service_hash" || ! unchanged "$timer" "$timer_hash"; then
+            echo "Custom or incomplete $name units left untouched. Check $name-update.timer." >&2
+            return
+        fi
+        if systemctl --user show-environment >/dev/null 2>&1; then
+            systemctl --user disable --now "$name-update.timer"
+        elif [[ -L "$units/timers.target.wants/$name-update.timer" ]]; then
+            echo "Cannot disable $name-update.timer without the user systemd manager." >&2
+            exit 1
+        fi
+        mkdir -p "$share"
+        backup=$(mktemp -d "$share/$name-updater.XXXXXXXX")
+        mv "$service" "$timer" "$backup/"
+        if systemctl --user show-environment >/dev/null 2>&1; then
+            systemctl --user daemon-reload
+        fi
+    fi
+    for hash in "$@"; do
+        if unchanged "$old" "$hash"; then
+            [[ -n "$backup" ]] || backup=$(mktemp -d "$share/$name-updater.XXXXXXXX")
+            mv "$old" "$backup/"
+            break
+        fi
+    done
+    if [[ -n "$backup" ]]; then echo "Old $name updater saved in $backup"; fi
+}
+retire codex \
+    c6287c886fc7a48f3be08b855ff45140ae209d21ad76af8f6521ff30afe9a219 \
+    ef2175d7213302c80c2861419a70dc1322669d69709316b4ff2d4c6201925403 \
+    0aa0800e4fccbd1dc37d43478efc8961c1d9f45b908928d6145fb92f4d689e3d \
+    238c64b9ad296960bb42039a98c10f6033c2e894a18125f9baa71629961e0efc
+retire opencode \
+    28f9929b5e5855f8ec437e82f0a92bc3772d8b7e19a7e7aeafea090faa99373a \
+    6612024cd592cab25e26987641d02c964603cb6fd5a46517211711b9a173ac08 \
+    f7ccadf4744e789c73dcfdd50275ab417ae4401bc5a708c4d1c6db730076baa6
+{{- end -}}

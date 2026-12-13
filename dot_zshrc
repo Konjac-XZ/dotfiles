@@ -13,7 +13,5 @@ for config_file in "${ZSH_LOCAL_DIR:-$HOME/.local/share/zsh/local.d}"/*.zsh(N); 
   source "$config_file"
 done
 
-
-
-# Added by Antigravity CLI installer
-export PATH="$HOME/.local/bin:$PATH"
+# Keep user-installed commands first even after loading machine-local hooks.
+path=("$HOME/.local/bin" "${path[@]}")

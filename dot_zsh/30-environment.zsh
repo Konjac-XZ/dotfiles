@@ -5,7 +5,6 @@ export XDG_CONFIG_HOME="$HOME/.config"
 
 add_to_path "$HOME/go/bin"
 add_to_path "$HOME/.local/bin"
-add_to_path "$HOME/.opencode/bin"
 add_to_path "$HOME/.mimocode/bin"
 prefer_path_order "$HOME/.local/bin" /usr/local/bin /usr/bin
 
@@ -35,8 +34,7 @@ elif [ -f "$HOME/.config/proxy.env" ]; then
 	set +a
 fi
 
-
-# Direnv 
+# Direnv
 export DIRENV_LOG_FORMAT=""
 
 # Yazi

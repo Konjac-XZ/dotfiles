@@ -3,55 +3,27 @@
 export IS_INTERACTIVE_SHELL=0
 [[ -o interactive ]] && export IS_INTERACTIVE_SHELL=1
 
-# Function to add a directory to PATH only if it's not already present
+# Zsh keeps PATH and path synchronized. Keep the first occurrence of each entry.
+typeset -U path
 function add_to_path() {
-    if [[ -d "$1" ]] && [[ ":$PATH:" != *":$1:"* ]]; then
-        export PATH="$1:$PATH"
+    if [[ -d "$1" && ${path[(Ie)$1]} == 0 ]]; then
+        path=("$1" "${path[@]}")
     fi
 }
 
-# Reorder selected PATH entries within their existing slots.
+# Reorder the requested directories without moving unrelated entries.
 function prefer_path_order() {
-    local -a selected_path preferred_path reordered_path
-    local candidate entry
-
-    for candidate in "$@"; do
-        [[ -d "$candidate" ]] && selected_path+=("$candidate")
-    done
-
-    (( ${#selected_path} )) || return 0
-
-    for candidate in "${selected_path[@]}"; do
-        for entry in "${path[@]}"; do
-            if [[ "$entry" == "$candidate" ]]; then
-                preferred_path+=("$candidate")
-                break
-            fi
-        done
-    done
-
-    (( ${#preferred_path} )) || return 0
-
+    local -a preferred=("${@:*path}") result=()
+    local entry
     for entry in "${path[@]}"; do
-        local replace=0
-
-        for candidate in "${selected_path[@]}"; do
-            if [[ "$entry" == "$candidate" ]]; then
-                replace=1
-                break
-            fi
-        done
-
-        if (( replace && ${#preferred_path} )); then
-            reordered_path+=("${preferred_path[1]}")
-            preferred_path=("${preferred_path[@]:1}")
+        if (( ${@[(Ie)$entry]} )); then
+            result+=("$preferred[1]")
+            shift preferred
         else
-            reordered_path+=("$entry")
+            result+=("$entry")
         fi
     done
-
-    path=("${reordered_path[@]}")
-    export PATH
+    path=("${result[@]}")
 }
 
 # Check whether a command is currently available on PATH.
