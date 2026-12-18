@@ -22,7 +22,7 @@ daemon=$packages/app-server-daemon/current
 api=${CODEX_GITHUB_API:-https://api.github.com/repos/openai/codex/releases}
 logfile=${CODEX_LOG_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/codex/update.log}
 missing=()
-for tool in uname curl jq flock sha256sum mktemp mkdir dirname readlink rm sh tar gzip awk; do
+for tool in uname aria2c timeout jq flock sha256sum mktemp mkdir dirname readlink rm sh tar gzip awk cat chmod; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
@@ -66,10 +66,22 @@ if [[ -e "$cli" || -L "$cli" ]]; then
 fi
 export PATH="$bin:$PATH"
 
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+download() {
+    local url=$1 dest=$2 limit=$3 connect=${4:-10}
+    timeout "$limit" aria2c --no-conf --max-tries=3 --retry-wait=1 \
+        --connect-timeout="$connect" --timeout=30 -x 16 -s 16 -k 1M \
+        --auto-file-renaming=false --allow-overwrite=true --remove-control-file=true \
+        --file-allocation=none --summary-interval=0 --download-result=hide \
+        --console-log-level=warn -d "$(dirname "$dest")" -o "${dest##*/}" -- "$url" >&2
+}
+
 # GitHub lists releases in pages. Compare numeric alpha components within
 # the newest page containing matching packages, including tags like alpha.3.10.
 for ((page=1; ; page++)); do
-    releases=$(curl -fsSL --retry 2 --max-time 30 "$api?per_page=20&page=$page") ||
+    download "$api?per_page=20&page=$page" "$tmp/releases.json" 30 ||
         fail "Cannot fetch release metadata"
     release=$(jq -c --arg asset "codex-package-$target.tar.gz" '
         [.[] | select(.draft == false and
@@ -77,9 +89,9 @@ for ((page=1; ; page++)); do
          | select(any(.assets[]; .name == $asset))
          | {version: .tag_name[6:], installer: (.assets[] | select(.name == "install.sh"))}]
         | max_by([.version | scan("[0-9]+") | tonumber]) // empty
-    ' <<< "$releases") || fail "Invalid release metadata"
+    ' "$tmp/releases.json") || fail "Invalid release metadata"
     [[ -n "$release" ]] && break
-    [[ $(jq length <<< "$releases") == 20 ]] || fail "No installable alpha for $target"
+    [[ $(jq length "$tmp/releases.json") == 20 ]] || fail "No installable alpha for $target"
 done
 version=$(jq -er '.version' <<< "$release")
 
@@ -123,12 +135,40 @@ if [[ "$installed" != "$version" ]] || ! package_matches; then
         exit 0
     fi
     log "[INSTALL] Standalone $version (current: ${installed:-none})"
-    installer=$(mktemp)
-    trap 'rm -f -- "$installer"' EXIT
-    curl -fsSL --retry 2 --max-time 60 -o "$installer" "$url" || fail "Installer download failed"
+    installer=$tmp/install.sh
+    download "$url" "$installer" 60 || fail "Installer download failed"
     printf '%s  %s\n' "${digest#sha256:}" "$installer" | sha256sum --check --status ||
         fail "Installer checksum mismatch"
-    CODEX_INSTALL_DIR="$bin" CODEX_NON_INTERACTIVE=1 CODEX_RELEASE="$version" \
+    # The verified installer only knows curl/wget. Adapt its two GET forms
+    # privately so the package itself also uses aria2c.
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'set -eu'
+        declare -f download
+        cat <<'ADAPTER'
+connect=10 limit=300 dest= url=
+while (( $# )); do
+    case "$1" in
+        -fsSL) shift ;;
+        --connect-timeout) connect=$2; shift 2 ;;
+        --max-time) limit=$2; shift 2 ;;
+        -o) dest=$2; shift 2 ;;
+        https://*) url=$1; shift ;;
+        *) echo "Unsupported installer download argument: $1" >&2; exit 2 ;;
+    esac
+done
+if [[ -n "$dest" ]]; then
+    download "$url" "$dest" "$limit" "$connect"
+else
+    metadata=$(mktemp)
+    trap 'rm -f -- "$metadata" "$metadata.aria2"' EXIT
+    download "$url" "$metadata" "$limit" "$connect"
+    cat "$metadata"
+fi
+ADAPTER
+    } > "$tmp/curl"
+    chmod 700 "$tmp/curl"
+    PATH="$tmp:$PATH" CODEX_INSTALL_DIR="$bin" CODEX_NON_INTERACTIVE=1 CODEX_RELEASE="$version" \
         sh "$installer" 9>&- </dev/null || fail "Official installer failed"
     if ! package_matches || [[ $(cli_version) != "$version" ]]; then
         fail "CLI verification failed"
