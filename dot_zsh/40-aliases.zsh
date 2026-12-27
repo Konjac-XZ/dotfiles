@@ -17,33 +17,42 @@ function codex() {
   case "$1" in
     -V|--version|-h|--help|help) command codex "$@"; return ;;
   esac
-  local arg fast=0 profile=0 after_options=0
-  local -a args
+  local arg fast=0 cheap=0 explicit_model=0
+  local -a args profile_args
 
-  for arg in "$@"; do
-    if (( after_options )); then
-      args+=("$arg")
-      continue
-    fi
-
+  while (( $# )); do
+    arg=$1
+    shift
     case "$arg" in
-      --) after_options=1; args+=("$arg") ;;
+      --) args+=(-- "$@"); break ;;
       --fast) fast=1 ;;
-      --profile|--profile=*|-p) profile=1; args+=("$arg") ;;
+      --cheap) cheap=1 ;;
+      --model|--model=*|-m*) explicit_model=1; args+=("$arg") ;;
+      --profile|-p)
+        profile_args=("$arg" "$1")
+        args+=("${profile_args[@]}")
+        (( $# )) && shift ;;
+      --profile=*|-p?*) profile_args=("$arg"); args+=("$arg") ;;
       *) args+=("$arg") ;;
     esac
   done
 
-  if (( ! profile )); then
+  if (( cheap && ! explicit_model )); then
+    local luna_model
+    # The catalog has no release dates. Compare numeric components so 6.10 beats 6.9.
+    luna_model=$(setopt pipefail; command codex "${profile_args[@]}" debug models | jq -er '
+      [.models[] | select(.visibility == "list") | .slug | select(test("luna"; "i"))]
+      | max_by([scan("[0-9]+") | tonumber]) // error("no available Luna model")
+    ') || return 1
+    args=(--model "$luna_model" "${args[@]}")
+  fi
+
+  if (( ! ${#profile_args} )); then
     python3 "$HOME/.zsh/scripts/codex-service-tier.py" "${CODEX_HOME:-$HOME/.codex}/config.toml" "$fast" || return
   fi
   (( fast )) && args=(-c service_tier=fast "${args[@]}")
 
-  if (( ${args[(I)--yolo]} || ${args[(I)--dangerously-bypass-approvals-and-sandbox]} )); then
-    command codex "${args[@]}"
-  else
-    command codex --yolo "${args[@]}"
-  fi
+  command codex "${args[@]}"
 }
 
 function gemini() {
