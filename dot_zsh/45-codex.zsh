@@ -4,7 +4,7 @@ function codex() {
   case "$1" in
     -V|--version|-h|--help|help) command codex "$@"; return ;;
   esac
-  local arg fast=0 cheap=0 explicit_model=0
+  local arg fast=0 cheap=0 explicit_model=0 scope=root effort
   local -a args profile_args
 
   while (( $# )); do
@@ -14,13 +14,44 @@ function codex() {
       --) args+=(-- "$@"); break ;;
       --fast) fast=1 ;;
       --cheap) cheap=1 ;;
-      --model|--model=*|-m*) explicit_model=1; args+=("$arg") ;;
+      --effort|--effort=*)
+        # Native subcommands (including exec and review) parse their own flags.
+        if [[ $scope == native ]]; then
+          args+=("$arg")
+          continue
+        fi
+        if [[ $arg == --effort ]]; then
+          effort=$1
+          (( $# )) && shift
+        else
+          effort=${arg#*=}
+        fi
+        if [[ -z $effort || $effort == -* || $effort == *[^a-zA-Z0-9_-]* ]]; then
+          print -u2 'codex: --effort requires a reasoning level (e.g. high)'
+          return 2
+        fi
+        args+=(-c "model_reasoning_effort=\"$effort\"") ;;
+      --model=*|-m?*) explicit_model=1; args+=("$arg") ;;
+      --model|-m|-c|--config|--enable|--disable|--remote|--remote-auth-token-env|--env|\
+      -i|--image|--local-provider|-s|--sandbox|-C|--cd|--add-dir|-a|--ask-for-approval)
+        # An option value such as a model name must not change the command scope.
+        [[ $arg == --model || $arg == -m ]] && explicit_model=1
+        args+=("$arg")
+        if (( $# )); then args+=("$1"); shift; fi ;;
       --profile|-p)
         profile_args=("$arg" "$1")
         args+=("${profile_args[@]}")
         (( $# )) && shift ;;
       --profile=*|-p?*) profile_args=("$arg"); args+=("$arg") ;;
-      *) args+=("$arg") ;;
+      -*) args+=("$arg") ;;
+      *)
+        if [[ $scope == root ]]; then
+          case $arg in
+            resume|fork) scope=interactive ;;
+            *) scope=native ;;
+          esac
+        fi
+        args+=("$arg") ;;
     esac
   done
 
@@ -298,9 +329,14 @@ function _codex_load_completion() {
   setopt localoptions pipefail
   local script
   # Stop root option parsing at the subcommand (plugin -m means marketplace).
+  # Only TUI scopes need a synthetic --effort. The remote option distinguishes
+  # interactive resume/fork from exec resume/fork, which already have --effort.
   # Keep the parent model for --effort. Clap also puts an optional prompt or
   # command before three dispatchers, shifting their subcommand index by one.
   script=$(command codex completion zsh 2>/dev/null | command sed -E '
+    /^    _arguments |^\((resume|fork)\)$/,/^&& ret=0/ {
+      /--remote=.*Connect the TUI/s/^(.)(--remote=)/\1--effort=[Reasoning effort for this session]:LEVEL:_default\1 \1\2/
+    }
     /^    _arguments /s/_arguments /_arguments -A "-*" /
     /^    \(codex-cli\)$/a\
         local codex_parent_model="${opt_args[--model]:-${opt_args[-m]}}"
